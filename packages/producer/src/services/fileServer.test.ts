@@ -1337,7 +1337,10 @@ describe("HF_EARLY_STUB timeline data members", () => {
   type Members = { vars: unknown; labels: unknown; data: unknown; parent: unknown };
   type Stand = GsapLikeTimeline & { __hfReal: GsapLikeTimeline };
 
-  function stubbedGsap() {
+  function stubbedGsap(
+    make: (vars?: Record<string, unknown>) => GsapLikeTimeline = (vars) =>
+      new GsapLikeTimeline(vars),
+  ) {
     const timers: unknown[] = [];
     const win: Record<string, unknown> = {
       __HF_VIRTUAL_TIME__: {
@@ -1346,7 +1349,7 @@ describe("HF_EARLY_STUB timeline data members", () => {
       },
     };
     new Function("window", HF_EARLY_STUB)(win);
-    const gsap = { timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars) };
+    const gsap = { timeline: make };
     win.gsap = gsap;
     return {
       timeline: (vars?: Record<string, unknown>) => gsap.timeline(vars) as Stand,
@@ -1439,6 +1442,74 @@ describe("HF_EARLY_STUB timeline data members", () => {
     const scheduled = timers.length;
     for (let i = 0; i < 3; i++) void tl.vars;
     expect(timers.length).toBe(scheduled);
+  });
+  describe("accessor and read-only members", () => {
+    // Accessors live on the prototype, as on GSAP's classes; read-only members are defined, not assigned.
+    class AccessorTimeline extends GsapLikeTimeline {
+      reads = 0;
+      other: GsapLikeTimeline | undefined;
+      constructor(vars?: Record<string, unknown>) {
+        super(vars);
+        Object.defineProperty(this, "kind", { value: "own", writable: false, enumerable: true });
+      }
+      get progressLike(): number {
+        this.reads++;
+        return 0.25;
+      }
+      get sibling(): GsapLikeTimeline | undefined {
+        return this.other;
+      }
+    }
+    Object.defineProperty(AccessorTimeline.prototype, "protoKind", {
+      value: "proto",
+      writable: false,
+    });
+    type Accessor = AccessorTimeline & {
+      __hfReal: AccessorTimeline;
+      kind: string;
+      protoKind: string;
+    };
+    const accessorTimeline = () =>
+      stubbedGsap((vars) => new AccessorTimeline(vars)).timeline as (
+        vars?: Record<string, unknown>,
+      ) => Accessor;
+
+    it("does not evaluate a getter when the timeline is wrapped, only when it is read", () => {
+      const tl = accessorTimeline()();
+      expect(tl.__hfReal.reads).toBe(0);
+      expect(tl.progressLike).toBe(0.25);
+      expect(tl.__hfReal.reads).toBe(1);
+    });
+
+    it("reads a getter live, and as its proxy when it returns a wrapped timeline", () => {
+      const timeline = accessorTimeline();
+      const tl = timeline();
+      const other = timeline();
+      expect(tl.sibling).toBeUndefined();
+      tl.__hfReal.other = other.__hfReal;
+      expect(tl.sibling).toBe(other);
+    });
+
+    it("applies queued calls before a getter read", () => {
+      const tl = accessorTimeline()();
+      tl.to("#a");
+      expect(tl.__hfReal.order).toEqual([]);
+      void tl.progressLike;
+      expect(tl.__hfReal.order).toEqual(["to:#a"]);
+    });
+
+    it("reads read-only own and prototype members without clobbering them on write", () => {
+      const tl = accessorTimeline()();
+      expect([tl.kind, tl.protoKind]).toEqual(["own", "proto"]);
+      for (const member of ["kind", "protoKind"] as const) {
+        try {
+          tl[member] = "changed";
+        } catch {
+          // strict-mode callers see a TypeError, as they would on the real timeline
+        }
+      }
+      expect([tl.__hfReal.kind, tl.__hfReal.protoKind]).toEqual(["own", "proto"]);
+    });
   });
 });
 
